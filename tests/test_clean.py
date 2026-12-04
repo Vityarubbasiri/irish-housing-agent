@@ -7,6 +7,12 @@ from housing.clean import (
     add_vat,
     clean_ppr,
     drop_exact_duplicates,
+    extract_dublin_district,
+    extract_place,
+    is_road_like,
+    tidy_place,
+    to_area,
+    to_routing_key,
     flag_bulk_suspect,
     flag_low_price_suspect,
     flag_model_eligible,
@@ -313,3 +319,212 @@ def test_clean_ppr_does_not_change_input() -> None:
     clean_ppr(raw)
 
     pd.testing.assert_frame_equal(raw, before)
+
+
+# --- extract_dublin_district ---
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("9 Riverwood Grove, Castleknock, Dublin 15", "Dublin 15"),
+        ("8 Wellview Avenue, Blanchardstown, DUBLIN15", "Dublin 15"),
+        ("7 Carlton Mews, Shelbourne Avenue, DUBLIN  4", "Dublin 4"),
+        ("12 Willington Lawn, Templeogue, Dublin 6W", "Dublin 6W"),
+        ("4 Wainsfort Manor Green, Terenure, Dublin 6 W", "Dublin 6W"),
+        ("16 Westfield Road, Harolds Cross, Dublin6w", "Dublin 6W"),
+        ("19 Woodstown Place, Knocklyon, Dubin 16", "Dublin 16"),
+        ("23 Brighton Wood, Foxrock, Dubln 18", "Dublin 18"),
+        ("4 Garran Llewellyn, Rath Fearnain, Baile Atha Cliath 16", "Dublin 16"),
+        ("12 Glencarrig Court, Dublin9.", "Dublin 9"),
+        ("72 castlecurragh park, mulhuddard, d 15", "Dublin 15"),
+        ("29 Mercers Road, Cherrywood, D18", "Dublin 18"),
+        ("37 The Courtyard, Terenure D6W", "Dublin 6W"),
+    ],
+)
+def test_extract_dublin_district_finds_real_districts(address: str, expected: str) -> None:
+    result = extract_dublin_district(pd.Series([address]))
+
+    assert result.iloc[0] == expected
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "UNIT 17, BLOCK D3, SANTRY CROSS",  # block letter, not at the end
+        "Apart 23 Block D1",  # block letter at the end
+        "37 Wexford Street, Dublin 23",  # not a real district
+        "8 Cremore Dr, Glasnevin, Dublin 91",  # not a real district
+        "D15 Business Park, Lucan",  # short form not at the end
+        "20 Applewood Ave East, Swords, Dublin",  # no number
+        "12 Dublin Road, Naas",  # 'Dublin' without a number
+    ],
+)
+def test_extract_dublin_district_rejects_non_districts(address: str) -> None:
+    result = extract_dublin_district(pd.Series([address]))
+
+    assert pd.isna(result.iloc[0])
+
+
+def test_extract_dublin_district_handles_missing_address() -> None:
+    result = extract_dublin_district(pd.Series([None], dtype="str"))
+
+    assert pd.isna(result.iloc[0])
+
+
+# --- tidy_place / extract_place ---
+
+def test_tidy_place_removes_accents_dots_apostrophes_and_spaces() -> None:
+    assert tidy_place("  DÚN   LAOGHAIRE ") == "Dun Laoghaire"
+    assert tidy_place("St. Margaret's") == "St Margarets"
+
+
+@pytest.mark.parametrize(
+    ("address", "county", "expected"),
+    [
+        ("376 Casteltown, Leixlip, Kildare", "Kildare", "Leixlip"),
+        ("8 Griffith St, ARKLOW, CO WICKLOW", "Wicklow", "Arklow"),
+        ("8 Griffith St, Arklow, Co. Wicklow", "Wicklow", "Arklow"),
+        ("Knockdown, Athea, County Limerick", "Limerick", "Athea"),
+        ("1 Main St, Mallow Co Cork", "Cork", "Mallow"),
+        ("2 The Green, Navan Meath", "Meath", "Navan"),
+        # Only one county label is dropped: the remaining 'Wexford' is the town
+        ("20 Bride St Upper, Wexford, Wexford", "Wexford", "Wexford"),
+        ("38 Foxdene Green, Lucan Dublin, Dublin", "Dublin", "Lucan"),
+        ("Loch Gowna, County Cavan", "Cavan", "Loch Gowna"),
+        ("Main Street, Kildare", "Kildare", "Main Street"),
+        ("Kildare", "Kildare", "Kildare"),  # a single part is never dropped
+    ],
+)
+def test_extract_place(address: str, county: str, expected: str) -> None:
+    result = extract_place(pd.Series([address]), pd.Series([county]))
+
+    assert result.iloc[0] == expected
+
+
+# --- is_road_like ---
+
+def test_is_road_like_matches_street_words_and_digits() -> None:
+    places = pd.Series(["Dublin Rd", "Headford Road", "Main St", "20 Bride Street", "Apt A"])
+
+    assert is_road_like(places).tolist() == [True, True, True, True, True]
+
+
+def test_is_road_like_whole_words_only() -> None:
+    # 'St' as the first word means Saint; 'rd', 'park', 'hill' inside words don't count
+    places = pd.Series(
+        ["St Margarets", "Stradbally", "Ardee", "Parkwest", "Churchtown", "Hillsborough"]
+    )
+
+    assert is_road_like(places).tolist() == [False] * 6
+
+
+def test_is_road_like_missing_is_false() -> None:
+    assert not is_road_like(pd.Series([None], dtype="str")).iloc[0]
+
+
+# --- to_area ---
+
+def area_of(rows: list[tuple[str, str]], min_count: int = 1) -> pd.DataFrame:
+    """Run to_area on (address, county) pairs."""
+    addresses = pd.Series([a for a, _ in rows], dtype="str")
+    counties = pd.Series([c for _, c in rows], dtype="str")
+    return to_area(addresses, counties, min_count=min_count)
+
+
+def test_to_area_types_and_labels() -> None:
+    result = area_of([
+        ("9 Riverwood Grove, Castleknock, Dublin 15", "Dublin"),
+        ("5 Esker Lawns, Lucan, Co Dublin", "Dublin"),
+        ("15 Deanwood Avenue, Togher, Cork", "Cork"),
+        ("40 Fair Hill, Cork", "Cork"),
+        ("78 Gort Na Coiribe, Headford Rd, Galway", "Galway"),
+        ("9 Ashlawn, Letterkenny, Co. Donegal", "Donegal"),
+        ("Main Street, Co Cork", "Cork"),  # rural Cork street, not the city
+        ("56 Dun Darrach, Dublin Road, Longford", "Longford"),
+    ])
+
+    assert result["area"].tolist()[:6] == [
+        "Dublin 15", "Lucan", "Togher", "Cork City", "Galway City", "Letterkenny",
+    ]
+    assert result["area"].isna().tolist()[6:] == [True, True]
+    assert result["area_type"].tolist() == [
+        "Dublin district", "Dublin suburb", "Town", "City", "City", "Town", "Unknown", "Unknown",
+    ]
+    assert result["area_label"].tolist()[:6] == [
+        "Dublin 15", "Lucan, Co. Dublin", "Togher, Co. Cork", "Cork City", "Galway City",
+        "Letterkenny, Co. Donegal",
+    ]
+    assert result["area_label"].isna().tolist()[6:] == [True, True]
+
+
+def test_to_area_city_name_only() -> None:
+    result = area_of([
+        ("18 Leitrim St, Cork, Cork", "Cork"),
+        ("1 The Crescent, Limerick City", "Limerick"),
+        ("73 Slievekeale Rd, Waterford, Waterford", "Waterford"),
+    ])
+
+    assert result["area"].tolist() == ["Cork City", "Limerick City", "Waterford City"]
+
+
+def test_to_area_same_name_in_two_counties_gets_two_labels() -> None:
+    result = area_of([
+        ("26 Glenvar Park, Blackrock, Dublin", "Dublin"),
+        ("3 Castle Road, Blackrock, Co Cork", "Cork"),
+    ])
+
+    assert result["area"].tolist() == ["Blackrock", "Blackrock"]
+    assert result["area_type"].tolist() == ["Dublin suburb", "Town"]
+    assert result["area_label"].tolist() == ["Blackrock, Co. Dublin", "Blackrock, Co. Cork"]
+
+
+def test_to_area_min_count_is_per_county() -> None:
+    # Two Blackrock sales in Dublin, one in Louth: with min_count=2 only Dublin's count
+    result = area_of(
+        [
+            ("1 A Park, Blackrock, Dublin", "Dublin"),
+            ("2 A Park, Blackrock, Dublin", "Dublin"),
+            ("3 Main St, Blackrock, Co Louth", "Louth"),
+        ],
+        min_count=2,
+    )
+
+    assert result["area_type"].tolist() == ["Dublin suburb", "Dublin suburb", "Unknown"]
+
+
+def test_to_area_rejects_invalid_district_and_bare_county_name() -> None:
+    result = area_of([
+        ("37 Wexford Street, Dublin 23", "Dublin"),  # fake district, digit -> Unknown
+        ("12 Some Place, Dublin, Dublin", "Dublin"),  # 'Dublin' is not a suburb
+        ("Rathbeg, Meath, Meath", "Meath"),  # no town called Meath
+        ("Ballydineen, Knockalough, Clare", "Clare"),  # fine at min_count=1
+    ])
+
+    assert result["area_type"].tolist() == ["Unknown", "Unknown", "Unknown", "Town"]
+
+
+# --- to_routing_key ---
+
+def test_to_routing_key() -> None:
+    eircodes = pd.Series(["d15 x2y3", "D6WAB12", "A92 F2K4", None], dtype="str")
+
+    result = to_routing_key(eircodes)
+
+    assert result.tolist()[:3] == ["D15", "D6W", "A92"]
+    assert pd.isna(result.iloc[3])
+
+
+def test_clean_ppr_adds_area_columns() -> None:
+    raw = make_raw([
+        {"address": "9 Riverwood Grove, Castleknock, Dublin 15", "county": "Dublin",
+         "eircode": "D15 X2Y3"},
+        {"address": "376 Casteltown, Leixlip, Kildare", "county": "Kildare"},
+    ])
+
+    df = clean_ppr(raw, min_area_count=1)
+
+    assert df["area"].tolist() == ["Dublin 15", "Leixlip"]
+    assert df["area_type"].tolist() == ["Dublin district", "Town"]
+    assert df["area_label"].tolist() == ["Dublin 15", "Leixlip, Co. Kildare"]
+    assert df["routing_key"].iloc[0] == "D15"
+    assert pd.isna(df["routing_key"].iloc[1])

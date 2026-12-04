@@ -40,6 +40,20 @@ Audience: recruiters and hiring managers for data scientist roles in Ireland.
 8. Keep `not_full_market_price` as a boolean.
 9. Add `is_model_eligible` = not any of: not_full_market_price, is_bulk_suspect, is_low_price_suspect, is_new_no_vat.
    Never delete flagged rows — only exclude them in analysis/modelling.
+10. Add `area`, `area_type`, `area_label` (from the address) and `routing_key` (first 3 chars of eircode, upper case, no spaces; null if no eircode):
+   - Dublin district: county Dublin and the address contains a real postal district (1–18, 20, 22, 24, 6W).
+     Accept "Dublin 15", "Dublin15", "Dublin 6 W", typos "Dubin"/"Dubln"/"Dubliin", Irish "Baile Atha Cliath 16".
+     Accept short "D15"/"d 15" only at the very end of the address, never after "Block". Other numbers → no district. area = "Dublin 15".
+   - Place = drop ONE trailing county label ("Kildare", "Co Kildare", "Co. Kildare", "County Kildare"), take the last comma part,
+     remove a county name glued to its end ("Mallow Co Cork"), and tidy it (no accents/dots/apostrophes, single spaces, Capitalised Words).
+   - Road-like place = contains a digit or a whole street word (Road, Rd, Street, Avenue, Park, Lane, Hill, Green, …);
+     "St" only when not the first word ("Main St" yes, "St Margarets" no).
+   - City: county Cork/Galway/Limerick/Waterford and the place is the city name (or "X City"), or the place is road-like
+     and the address does not end in "Co X"/"County X" → area "Cork City" etc.
+   - Dublin suburb (Dublin) / Town (elsewhere): place not road-like, with at least 50 sales for that (county, place).
+     A place equal to a county with no same-name town (Dublin, Meath, Kerry, Clare, Mayo, Laois, Offaly, Westmeath) is not accepted.
+   - Otherwise area_type "Unknown" and area / area_label null.
+   - area_label is unique across counties: "Dublin 15", "Cork City", "Blackrock, Co. Dublin", "Blackrock, Co. Cork".
 
 ## Coding rules
 - Put logic in functions inside `src/housing/`, with type hints and short docstrings.
