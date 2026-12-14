@@ -20,6 +20,9 @@ notebooks = [
     "jupyter",
     "matplotlib",
 ]
+model = [
+    "scikit-learn",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
