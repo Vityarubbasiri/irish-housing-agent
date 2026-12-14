@@ -100,7 +100,20 @@ using only `is_model_eligible` rows of the `sales` table in `data/processed/hous
      Step 3: Ridge (1.65) and + no-area group (1.59) are within 0.5 of 1.39 → the simplest of these three wins.
    - **Final model: Ridge (no Dublin trend, no no-area group), window_years=5, alpha=10.**
      For 2025: fit_ridge_model(train up to end of 2024, window_years=5, alpha=10.0).
-     Known weakness: one national trend overshoots Dublin districts (+8.6% bias on 2024).
+   - Final 2025 test (run ONCE, 14 Dec 2026; train 2010–2024 = 662,500 sales, Ridge learns from 2020–2024;
+     test = 58,394 sales in 2025; 2026 not used). Median % error / within ±10% / within ±20% / bias:
+     baseline 23.08 / 24.54 / 44.70 / −7.26; **Ridge 23.06 / 25.14 / 44.78 / +1.84**.
+     - Typical error ties the baseline; Ridge removes the baseline's growth bias
+       (median prediction €380,897 vs actual €380,000; baseline €340,000).
+     - Biggest gain where data is thin (baseline's "area only" step): 25.7% → 16.7% error.
+     - As on 2024, Ridge overshoots Dublin districts (+6.8%), Dublin suburbs (+5.7%) and cities (+6.3%).
+     - 2025 is now used: don't tune or pick models against it.
+   - Known weaknesses / future work:
+     - Ridge overshoots Dublin districts by ~8.6% on 2024 (one national trend). The Dublin trend fixed this
+       (+1.5%), but its overall gain was within the 0.5-point bands, so the rule didn't select it.
+       Revisit on fresh data (complete 2026) — without changing the rule after the fact.
+     - The "No area, Co. X" group didn't help (Unknown areas 27.0% → 27.3%): rural homes vary too much
+       for location alone to price them.
 6. Expect a high typical error (roughly 20–25%): there is no size, bedrooms or condition in the data. Say so openly.
 
 ## Coding rules
